@@ -1,0 +1,335 @@
+asyncapi: 3.0.0
+info:
+  title: KitchenConnect Event Streaming & WebSocket Contracts
+  version: 1.0.0
+  description: |
+    Asynchronous event contracts governing Apache Kafka topics (Debezium CDC + domain choreography)
+    and live WebSocket push streams for Kitchen Display Systems (KDS) and Dispatcher Consoles
+    (Section 6.3 & Section 15.2.2). All payloads conform to the Canonical Data Model with zero
+    customer PII (RA 10173 / BR-14).
+servers:
+  kafkaBroker:
+    host: localhost:9092
+    protocol: kafka
+    description: Target Amazon MSK (Apache Kafka) event streaming backbone
+  wsGateway:
+    host: localhost:8000
+    protocol: ws
+    description: KitchenConnect WebSocket Gateway (Kong WSS in production; state polling fallback in POC)
+
+channels:
+  kcOrdersReceived:
+    address: kc.orders.received.v1
+    messages:
+      orderReceivedEvent:
+        $ref: "#/components/messages/OrderReceivedEvent"
+    description: Emitted after edge PII stripping, deduplication (BR-02), and persistence.
+
+  kcOrdersRouted:
+    address: kc.orders.routed.v1
+    messages:
+      orderRoutedEvent:
+        $ref: "#/components/messages/OrderRoutedEvent"
+    description: Emitted when order line items are split into station_task records (BR-05).
+
+  kcTasksCompleted:
+    address: kc.tasks.completed.v1
+    messages:
+      taskCompletedEvent:
+        $ref: "#/components/messages/TaskCompletedEvent"
+    description: Emitted when a station task reaches DONE with UTC completed_at timestamp (BR-06).
+
+  kcOrdersReady:
+    address: kc.orders.ready.v1
+    messages:
+      orderReadyEvent:
+        $ref: "#/components/messages/OrderReadyEvent"
+    description: Emitted strictly after passing the Digital Handoff Gate (BR-04); triggers outbound partner sync.
+
+  kcOrdersDlq:
+    address: kc.orders.dlq.v1
+    messages:
+      deadLetterEvent:
+        $ref: "#/components/messages/DeadLetterEvent"
+    description: Dead-Letter Queue topic receiving exhausted outbound sync retries with CRITICAL alert (H5).
+
+  kcMenuUpdated:
+    address: kc.menu.updated.v1
+    messages:
+      menuUpdatedEvent:
+        $ref: "#/components/messages/MenuUpdatedEvent"
+    description: Triggers <5-minute menu/price/stock synchronization across delivery channels (BR-10, BR-11).
+
+  kcWastageLogged:
+    address: kc.wastage.logged.v1
+    messages:
+      wastageLoggedEvent:
+        $ref: "#/components/messages/WastageLoggedEvent"
+    description: Emitted when a line cook logs digital ingredient wastage at a station (BR-07).
+
+  wsStationStream:
+    address: /ws/v1/stations/{stationId}
+    parameters:
+      stationId:
+        enum: [GRILL, FRYER, ASSEMBLY, PACKAGING]
+        description: Station identifier for KDS ticket push updates
+    messages:
+      stationTicketUpdate:
+        $ref: "#/components/messages/StationTicketUpdate"
+    description: Real-time KDS stream; reconnect triggers GET /api/v1/stations/{stationId}/tasks hydration (H5).
+
+  wsDispatchStream:
+    address: /ws/v1/dispatch
+    messages:
+      dispatchAlertUpdate:
+        $ref: "#/components/messages/DispatchAlertUpdate"
+    description: Real-time Dispatcher Console stream carrying order lifecycle, exception queue, and DLQ alerts.
+
+operations:
+  publishOrderReceived:
+    action: send
+    channel:
+      $ref: "#/channels/kcOrdersReceived"
+    messages:
+      - $ref: "#/channels/kcOrdersReceived/messages/orderReceivedEvent"
+
+  publishOrderRouted:
+    action: send
+    channel:
+      $ref: "#/channels/kcOrdersRouted"
+    messages:
+      - $ref: "#/channels/kcOrdersRouted/messages/orderRoutedEvent"
+
+  publishTaskCompleted:
+    action: send
+    channel:
+      $ref: "#/channels/kcTasksCompleted"
+    messages:
+      - $ref: "#/channels/kcTasksCompleted/messages/taskCompletedEvent"
+
+  publishOrderReady:
+    action: send
+    channel:
+      $ref: "#/channels/kcOrdersReady"
+    messages:
+      - $ref: "#/channels/kcOrdersReady/messages/orderReadyEvent"
+
+  publishDeadLetter:
+    action: send
+    channel:
+      $ref: "#/channels/kcOrdersDlq"
+    messages:
+      - $ref: "#/channels/kcOrdersDlq/messages/deadLetterEvent"
+
+  publishMenuUpdated:
+    action: send
+    channel:
+      $ref: "#/channels/kcMenuUpdated"
+    messages:
+      - $ref: "#/channels/kcMenuUpdated/messages/menuUpdatedEvent"
+
+  publishWastageLogged:
+    action: send
+    channel:
+      $ref: "#/channels/kcWastageLogged"
+    messages:
+      - $ref: "#/channels/kcWastageLogged/messages/wastageLoggedEvent"
+
+  receiveStationKdsStream:
+    action: receive
+    channel:
+      $ref: "#/channels/wsStationStream"
+    messages:
+      - $ref: "#/channels/wsStationStream/messages/stationTicketUpdate"
+
+  receiveDispatcherStream:
+    action: receive
+    channel:
+      $ref: "#/channels/wsDispatchStream"
+    messages:
+      - $ref: "#/channels/wsDispatchStream/messages/dispatchAlertUpdate"
+
+components:
+  messages:
+    OrderReceivedEvent:
+      name: OrderReceivedEvent
+      payload:
+        $ref: "#/components/schemas/OrderReceivedPayload"
+    OrderRoutedEvent:
+      name: OrderRoutedEvent
+      payload:
+        $ref: "#/components/schemas/OrderRoutedPayload"
+    TaskCompletedEvent:
+      name: TaskCompletedEvent
+      payload:
+        $ref: "#/components/schemas/TaskCompletedPayload"
+    OrderReadyEvent:
+      name: OrderReadyEvent
+      payload:
+        $ref: "#/components/schemas/OrderReadyPayload"
+    DeadLetterEvent:
+      name: DeadLetterEvent
+      payload:
+        $ref: "#/components/schemas/DeadLetterPayload"
+    MenuUpdatedEvent:
+      name: MenuUpdatedEvent
+      payload:
+        $ref: "#/components/schemas/MenuUpdatedPayload"
+    WastageLoggedEvent:
+      name: WastageLoggedEvent
+      payload:
+        $ref: "#/components/schemas/WastageLoggedPayload"
+    StationTicketUpdate:
+      name: StationTicketUpdate
+      payload:
+        $ref: "#/components/schemas/TaskCompletedPayload"
+    DispatchAlertUpdate:
+      name: DispatchAlertUpdate
+      payload:
+        $ref: "#/components/schemas/DeadLetterPayload"
+
+  schemas:
+    OrderReceivedPayload:
+      type: object
+      required: [schemaVersion, orderId, brandId, channelCode, externalOrderRef, pickupCode, receivedAt, piiStripped]
+      properties:
+        schemaVersion:
+          type: string
+          const: "1.0.0"
+        orderId:
+          type: string
+        brandId:
+          type: string
+        channelCode:
+          type: string
+          enum: [PlatformA, PlatformB, PlatformC]
+        externalOrderRef:
+          type: string
+        pickupCode:
+          type: string
+        receivedAt:
+          type: string
+          format: date-time
+        piiStripped:
+          type: boolean
+          const: true
+
+    OrderRoutedPayload:
+      type: object
+      required: [schemaVersion, orderId, stations, routedAt]
+      properties:
+        schemaVersion:
+          type: string
+        orderId:
+          type: string
+        stations:
+          type: array
+          items:
+            type: string
+            enum: [GRILL, FRYER, ASSEMBLY, PACKAGING]
+        routedAt:
+          type: string
+          format: date-time
+
+    TaskCompletedPayload:
+      type: object
+      required: [schemaVersion, taskId, orderId, stationName, status, receivedAt, startedAt, completedAt]
+      properties:
+        schemaVersion:
+          type: string
+        taskId:
+          type: string
+        orderId:
+          type: string
+        stationName:
+          type: string
+          enum: [GRILL, FRYER, ASSEMBLY, PACKAGING]
+        status:
+          type: string
+          enum: [PENDING, IN_PROGRESS, DONE]
+        receivedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+
+    OrderReadyPayload:
+      type: object
+      required: [schemaVersion, orderId, channelCode, externalOrderRef, pickupCode, readyAt]
+      properties:
+        schemaVersion:
+          type: string
+        orderId:
+          type: string
+        channelCode:
+          type: string
+        externalOrderRef:
+          type: string
+        pickupCode:
+          type: string
+        readyAt:
+          type: string
+          format: date-time
+
+    DeadLetterPayload:
+      type: object
+      required: [dlqId, orderId, channelCode, severity, attempts, errorMessage, createdAt]
+      properties:
+        dlqId:
+          type: string
+        orderId:
+          type: string
+        channelCode:
+          type: string
+        severity:
+          type: string
+          const: CRITICAL
+        attempts:
+          type: integer
+        errorMessage:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    MenuUpdatedPayload:
+      type: object
+      required: [brandId, menuItemId, sku, price, isAvailable, updatedAt]
+      properties:
+        brandId:
+          type: string
+        menuItemId:
+          type: string
+        sku:
+          type: string
+        price:
+          type: number
+        isAvailable:
+          type: boolean
+        updatedAt:
+          type: string
+          format: date-time
+
+    WastageLoggedPayload:
+      type: object
+      required: [wastageId, stationName, ingredient, quantity, unit, reason, loggedAt]
+      properties:
+        wastageId:
+          type: string
+        stationName:
+          type: string
+        ingredient:
+          type: string
+        quantity:
+          type: number
+        unit:
+          type: string
+        reason:
+          type: string
+        loggedAt:
+          type: string
+          format: date-time

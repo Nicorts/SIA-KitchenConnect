@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KitchenConnect POC Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-lockup">
+      <div class="logo-badge">KC</div>
+      <div>
+        <h1 class="brand-title">KitchenConnect Unified Operational Console</h1>
+        <p class="brand-sub">Zero-Dependency POC Harness • RA 10173 Edge PII Strip • BR-01–BR-15 Enforcement</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="control-group">
+        <label for="roleSelect">Active Role</label>
+        <select id="roleSelect" class="role-select">
+          <option value="DISPATCHER">DISPATCHER</option>
+          <option value="BRAND_MANAGER:brand-a">BRAND_MANAGER - Brand A</option>
+          <option value="BRAND_MANAGER:brand-b">BRAND_MANAGER - Brand B</option>
+          <option value="LINE_COOK:GRILL">LINE_COOK - GRILL</option>
+          <option value="LINE_COOK:FRYER">LINE_COOK - FRYER</option>
+          <option value="LINE_COOK:ASSEMBLY">LINE_COOK - ASSEMBLY</option>
+          <option value="LINE_COOK:PACKAGING">LINE_COOK - PACKAGING</option>
+        </select>
+      </div>
+
+      <button id="outageToggleBtn" class="btn" type="button">Partner Outage: OFF</button>
+      <button id="kdsToggleBtn" class="btn btn-success" type="button">KDS Screen: ONLINE</button>
+      <button id="resetDbBtn" class="btn btn-danger" type="button">Reset POC DB</button>
+      <button id="refreshBtn" class="btn" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <main class="workspace-grid">
+    <!-- LEFT PANEL: Automated Verification Suite -->
+    <section class="panel" aria-label="Automated POC Verification Suite">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Automated Verification Suite (TC-01–TC-11)</h2>
+          <p class="panel-subtitle">Deterministic runner validating Hypotheses H1–H6</p>
+        </div>
+        <span id="runnerStatusBadge" class="badge badge-muted">IDLE</span>
+      </div>
+
+      <button id="runAllBtn" class="btn btn-primary run-all-btn" type="button">
+        Run All 11 Tests
+      </button>
+
+      <div id="tcButtonsGrid" class="tc-grid"></div>
+
+      <div class="summary-bar">
+        <div>
+          <strong>Verification Summary:</strong>
+          <span id="summaryScore" class="mono">Not run yet</span>
+        </div>
+        <span id="summaryTiming" class="mono" style="font-size: 11px; color: var(--text-secondary);"></span>
+      </div>
+
+      <div id="testBadgesContainer" class="badge-list"></div>
+
+      <div style="margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
+        <span style="font-size: 12px; font-weight: 700; color: var(--text-secondary);">
+          JSON Verification Telemetry (PII Strip, p95 ms, HTTP Status, DB Counts)
+        </span>
+        <a href="/specs/openapi.yaml" target="_blank" style="font-size: 11px; color: var(--accent);">OpenAPI 3.1</a>
+      </div>
+      <pre id="jsonOutputBox" class="json-output">{
+  "hint": "Click 'Run All 11 Tests' or any individual TC button to view verification telemetry."
+}</pre>
+    </section>
+
+    <!-- RIGHT PANEL: Live Kitchen & Dispatcher View -->
+    <section class="panel" aria-label="Live Kitchen and Dispatcher View">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title" id="livePanelTitle">Live Kitchen &amp; Dispatcher View</h2>
+          <p class="panel-subtitle" id="scopeSubtitle">Scope: DISPATCHER (All Brands &amp; Stations)</p>
+        </div>
+        <span id="hydratedBadge" class="badge badge-info">Hydrated: --</span>
+      </div>
+
+      <div class="quick-actions-row">
+        <button id="injectSampleABtn" class="btn btn-sm" type="button">+ Inject Sample PlatformA Order</button>
+        <button id="injectSampleBBtn" class="btn btn-sm" type="button">+ Inject Sample PlatformB (Brand B)</button>
+        <button id="injectUnmappedBtn" class="btn btn-sm btn-warn" type="button">+ Inject Unmapped SKU (BR-03)</button>
+        <button id="processRetryBtn" class="btn btn-sm" type="button">Process Outbound Retry Queue</button>
+      </div>
+
+      <div id="kpiStrip" class="kpi-strip"></div>
+
+      <div id="alertsStack" class="alerts-stack"></div>
+
+      <div id="ordersContainer"></div>
+
+      <!-- Daily Brand Sales (BR-13 Scoped) -->
+      <div id="salesSection" class="sub-section" style="display: none;">
+        <div class="sub-header">
+          <h3 class="sub-title">Live Daily Brand Sales (daily_brand_sales • BR-13 Scoped)</h3>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Brand</th>
+              <th>Orders</th>
+              <th>Ready</th>
+              <th>Gross Sales (PHP)</th>
+            </tr>
+          </thead>
+          <tbody id="salesTableBody"></tbody>
+        </table>
+      </div>
+
+      <!-- Outbound Sync Queue -->
+      <div id="outboundSection" class="sub-section" style="display: none;">
+        <div class="sub-header">
+          <h3 class="sub-title">Outbound Partner Sync Queue (Exponential Backoff + DLQ)</h3>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Order Ref</th>
+              <th>Channel</th>
+              <th>Status</th>
+              <th>Attempts</th>
+              <th>Last Error / Delivered</th>
+            </tr>
+          </thead>
+          <tbody id="outboundTableBody"></tbody>
+        </table>
+      </div>
+
+      <!-- Scoped Menu Catalog -->
+      <div class="sub-section">
+        <div class="sub-header">
+          <h3 class="sub-title">Menu Catalog (5 Seeded Items • Scoped by Role)</h3>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>SKU</th>
+              <th>Item Name</th>
+              <th>Brand</th>
+              <th>Station</th>
+              <th>Modifiers / Allergens</th>
+            </tr>
+          </thead>
+          <tbody id="catalogTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const TEST_CASES = [
+      { id: "TC-01", hyp: "H1", label: "Platform A 3-Station + PII Strip" },
+      { id: "TC-02", hyp: "H1", label: "Platforms A/B/C Canonical Norm" },
+      { id: "TC-03", hyp: "H2", label: "3x Webhook Replay Dedup (BR-02)" },
+      { id: "TC-04", hyp: "H2", label: "Unknown Store & SKU Quarantine" },
+      { id: "TC-06A", hyp: "H3", label: "Peak Rush (17 orders, p95 SLA)" },
+      { id: "TC-06B", hyp: "H3", label: "5x Stress Burst (85 orders)" },
+      { id: "TC-07", hyp: "H4", label: "Premature Handoff -> HTTP 409" },
+      { id: "TC-08", hyp: "H4", label: "Task Lifecycle + READY + UTC" },
+      { id: "TC-09", hyp: "H5", label: "503 Outage -> DLQ + Drain" },
+      { id: "TC-10", hyp: "H6", label: "Role/Brand/Station RLS Scoping" },
+      { id: "TC-11", hyp: "H5", label: "KDS Disconnect -> 8/8 Hydrate" }
+    ];
+
+    let pollTimer = null;
+    let kdsOnlineLocal = true;
+    let lastErrorBanner = null;
+    let currentState = null;
+
+    function escapeHtml(val) {
+      return String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function getRoleHeaders() {
+      const val = document.getElementById("roleSelect").value;
+      if (val === "DISPATCHER") {
+        return { "X-Role": "DISPATCHER" };
+      }
+      const [role, param] = val.split(":");
+      if (role === "BRAND_MANAGER") {
+        return { "X-Role": "BRAND_MANAGER", "X-Brand-Id": param };
+      }
+      return { "X-Role": "LINE_COOK", "X-Station-Name": param };
+    }
+
+    async function apiFetch(url, options = {}) {
+      const headers = {
+        "Content-Type": "application/json",
+        ...getRoleHeaders(),
+        ...(options.headers || {})
+      };
+      const resp = await fetch(url, { ...options, headers });
+      const data = await resp.json();
+      return { status: resp.status, ok: resp.ok, data };
+    }
+
+    function renderTestButtons() {
+      const grid = document.getElementById("tcButtonsGrid");
+      grid.innerHTML = TEST_CASES.map(tc => `
+        <button class="tc-btn" data-tc="${tc.id}" type="button">
+          <div class="tc-btn-top">
+            <span class="tc-id">${tc.id}</span>
+            <span class="tc-hyp">${tc.hyp}</span>
+          </div>
+          <span class="tc-desc">${escapeHtml(tc.label)}</span>
+        </button>
+      `).join("");
+
+      grid.querySelectorAll(".tc-btn").forEach(btn => {
+        btn.addEventListener("click", () => runTestCase(btn.dataset.tc));
+      });
+    }
+
+    async function runTestCase(testId) {
+      const statusBadge = document.getElementById("runnerStatusBadge");
+      statusBadge.className = "badge badge-warn";
+      statusBadge.textContent = `RUNNING ${testId}...`;
+      lastErrorBanner = null;
+
+      try {
+        const { data } = await apiFetch("/api/v1/poc/run-test", {
+          method: "POST",
+          body: JSON.stringify({ testId })
+        });
+
+        const passedCount = data.passedCount || 0;
+        const total = data.totalTests || 0;
+        const allPassed = Boolean(data.allPassed);
+
+        statusBadge.className = allPassed ? "badge badge-pass" : "badge badge-fail";
+        statusBadge.textContent = allPassed ? `${passedCount}/${total} PASS` : `${passedCount}/${total} FAIL`;
+
+        document.getElementById("summaryScore").textContent = `${passedCount} / ${total} PASSED`;
+        document.getElementById("summaryTiming").textContent =
+          data.totalDurationMs != null ? `Total: ${data.totalDurationMs} ms` : "";
+
+        const badgesEl = document.getElementById("testBadgesContainer");
+        badgesEl.innerHTML = (data.results || []).map(r => {
+          const cls = r.passed ? "badge-pass" : "badge-fail";
+          const tag = r.passed ? "[PASS]" : "[FAIL]";
+          const extra = r.p95LatencyMs != null ? ` (${r.p95LatencyMs} ms p95)` : "";
+          return `<span class="badge ${cls}">${tag} ${escapeHtml(r.testId)}${escapeHtml(extra)}</span>`;
+        }).join("");
+
+        document.getElementById("jsonOutputBox").textContent = JSON.stringify(data, null, 2);
+        await refreshState(true);
+      } catch (err) {
+        statusBadge.className = "badge badge-fail";
+        statusBadge.textContent = "ERROR";
+        document.getElementById("jsonOutputBox").textContent = JSON.stringify({ error: String(err) }, null, 2);
+      }
+    }
+
+    async function refreshState(forceHydrate = false) {
+      if (!kdsOnlineLocal && !forceHydrate) {
+        return;
+      }
+      const { status, data } = await apiFetch("/api/v1/state");
+      if (status !== 200) {
+        lastErrorBanner = { title: `HTTP ${status} Error`, message: JSON.stringify(data) };
+        renderAlerts(currentState || { exceptions: [], deadLetterQueue: [] });
+        return;
+      }
+      currentState = data;
+      syncTogglesFromState(data.meta);
+      renderLiveState(data);
+    }
+
+    function syncTogglesFromState(meta) {
+      if (!meta) return;
+      const outageBtn = document.getElementById("outageToggleBtn");
+      if (meta.partnerOutage) {
+        outageBtn.className = "btn btn-danger";
+        outageBtn.textContent = "Partner Outage: ON (503)";
+      } else {
+        outageBtn.className = "btn";
+        outageBtn.textContent = "Partner Outage: OFF";
+      }
+
+      kdsOnlineLocal = Boolean(meta.kdsOnline);
+      const kdsBtn = document.getElementById("kdsToggleBtn");
+      if (kdsOnlineLocal) {
+        kdsBtn.className = "btn btn-success";
+        kdsBtn.textContent = "KDS Screen: ONLINE";
+      } else {
+        kdsBtn.className = "btn btn-warn";
+        kdsBtn.textContent = "KDS Screen: OFFLINE";
+      }
+    }
+
+    function renderLiveState(state) {
+      const meta = state.meta || {};
+      const roleDesc = meta.role === "BRAND_MANAGER"
+        ? `BRAND_MANAGER (${meta.brandId})`
+        : meta.role === "LINE_COOK"
+          ? `LINE_COOK (${meta.stationName})`
+          : "DISPATCHER (All Brands & Stations)";
+      document.getElementById("scopeSubtitle").textContent = `Active Scope: ${roleDesc}`;
+      document.getElementById("hydratedBadge").textContent = `Hydrated: ${meta.hydratedAt ? meta.hydratedAt.slice(11, 19) + "Z" : "--"}`;
+
+      const orders = state.orders || [];
+      const tasks = state.tasks || [];
+      const exceptions = state.exceptions || [];
+      const dlq = state.deadLetterQueue || [];
+      const outbound = state.outboundQueue || [];
+
+      const pendingCount = tasks.filter(t => t.status === "PENDING").length;
+      const inProgCount = tasks.filter(t => t.status === "IN_PROGRESS").length;
+      const doneCount = tasks.filter(t => t.status === "DONE").length;
+      const readyOrders = orders.filter(o => o.status === "READY").length;
+
+      document.getElementById("kpiStrip").innerHTML = `
+        <div class="kpi-card">
+          <div class="kpi-label">Scoped Orders</div>
+          <div class="kpi-value">${orders.length}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Ready Orders</div>
+          <div class="kpi-value" style="color: var(--pass);">${readyOrders}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Tasks Pending</div>
+          <div class="kpi-value" style="color: var(--warn);">${pendingCount}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">In Prep / Done</div>
+          <div class="kpi-value">${inProgCount} / ${doneCount}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Exceptions</div>
+          <div class="kpi-value" style="color: ${exceptions.length ? "var(--warn)" : "var(--text-primary)"};">${exceptions.length}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">DLQ Critical</div>
+          <div class="kpi-value" style="color: ${dlq.length ? "var(--danger)" : "var(--text-primary)"};">${dlq.length}</div>
+        </div>
+      `;
+
+      renderAlerts(state);
+      renderOrders(orders, meta);
+      renderSecondaryTables(state, meta);
+    }
+
+    function renderAlerts(state) {
+      const stack = document.getElementById("alertsStack");
+      const html = [];
+
+      if (!kdsOnlineLocal) {
+        html.push(`
+          <div class="alert-banner alert-offline">
+            <div>
+              <div class="alert-title">KDS SCREEN OFFLINE — Live Polling Paused (H5 Simulation)</div>
+              <div class="alert-body">New incoming orders continue persisting on the server. Click "KDS Screen: OFFLINE" to reconnect and rehydrate all active tickets.</div>
+            </div>
+            <span class="badge badge-warn">OFFLINE</span>
+          </div>
+        `);
+      }
+
+      if (lastErrorBanner) {
+        html.push(`
+          <div class="alert-banner alert-critical" id="handoffErrorBanner">
+            <div style="flex: 1;">
+              <div class="alert-title">${escapeHtml(lastErrorBanner.title)}</div>
+              <div class="alert-body">${escapeHtml(lastErrorBanner.message)}</div>
+              ${lastErrorBanner.detail ? `<pre class="alert-pre">${escapeHtml(lastErrorBanner.detail)}</pre>` : ""}
+            </div>
+            <button class="btn btn-sm" type="button" onclick="dismissErrorBanner()">Dismiss</button>
+          </div>
+        `);
+      }
+
+      for (const d of (state.deadLetterQueue || [])) {
+        html.push(`
+          <div class="alert-banner alert-critical">
+            <div>
+              <div class="alert-title">[${escapeHtml(d.severity)}] DEAD-LETTER QUEUE ALERT — ${escapeHtml(d.channelCode)} (${escapeHtml(d.externalOrderRef)})</div>
+              <div class="alert-body">${escapeHtml(d.errorMessage)} (Attempts: ${d.attempts})</div>
+            </div>
+            <span class="badge badge-fail">DLQ CRITICAL</span>
+          </div>
+        `);
+      }
+
+      for (const ex of (state.exceptions || [])) {
+        html.push(`
+          <div class="alert-banner alert-warning">
+            <div>
+              <div class="alert-title">EXCEPTION QUARANTINE [${escapeHtml(ex.reasonCode)}] — ${escapeHtml(ex.channelCode)} (${escapeHtml(ex.externalOrderRef)})</div>
+              <div class="alert-body">${escapeHtml(ex.errorMessage)} • Quarantined at ${escapeHtml(ex.createdAt)}</div>
+            </div>
+            <span class="badge badge-warn">HTTP 202</span>
+          </div>
+        `);
+      }
+
+      stack.innerHTML = html.join("");
+    }
+
+    function dismissErrorBanner() {
+      lastErrorBanner = null;
+      if (currentState) renderAlerts(currentState);
+    }
+
+    function statusBadgeClass(status) {
+      if (status === "READY" || status === "DONE" || status === "DELIVERED") return "badge-pass";
+      if (status === "IN_PROGRESS" || status === "IN_PREPARATION" || status === "PACKED") return "badge-info";
+      if (status === "PENDING" || status === "ROUTED" || status === "RETRY_QUEUED") return "badge-warn";
+      if (status === "DLQ") return "badge-fail";
+      return "badge-muted";
+    }
+
+    function renderOrders(orders, meta) {
+      const container = document.getElementById("ordersContainer");
+      if (!orders.length) {
+        container.innerHTML = `
+          <div class="empty-state">
+            No active orders in current scope (${escapeHtml(meta.role || "DISPATCHER")}).
+            Run a test case on the left or inject a sample order above.
+          </div>
+        `;
+        return;
+      }
+
+      const cardsHtml = orders.map(order => {
+        const isReady = order.status === "READY";
+        const itemsHtml = (order.items || []).map(it => {
+          const mods = (it.modifiers || []).map(m => `<span class="tag-chip">MOD: ${escapeHtml(m)}</span>`).join("");
+          const algs = (it.allergens || []).map(a => `<span class="tag-chip tag-allergen">ALLERGEN: ${escapeHtml(a)}</span>`).join("");
+          return `
+            <div class="item-row">
+              <div class="item-main">
+                <span>${it.quantity}x ${escapeHtml(it.itemName)} <span class="mono" style="color: var(--text-muted); font-size: 11px;">(${escapeHtml(it.sku)})</span></span>
+                ${it.unitPrice != null ? `<span class="mono">₱${Number(it.unitPrice * it.quantity).toFixed(2)}</span>` : ""}
+              </div>
+              ${(mods || algs) ? `<div class="item-tags">${mods}${algs}</div>` : ""}
+            </div>
+          `;
+        }).join("");
+
+        const tasksHtml = (order.tasks || []).map(t => {
+          let actionBtn = "";
+          if (t.status === "PENDING") {
+            actionBtn = `<button class="btn btn-sm btn-primary" type="button" onclick="transitionTask('${t.taskId}', 'IN_PROGRESS')">Start</button>`;
+          } else if (t.status === "IN_PROGRESS") {
+            actionBtn = `<button class="btn btn-sm btn-success" type="button" onclick="transitionTask('${t.taskId}', 'DONE')">Done</button>`;
+          }
+          return `
+            <div class="task-row">
+              <div class="task-top">
+                <span class="task-station">${escapeHtml(t.stationName)}</span>
+                <div class="task-actions">
+                  <span class="badge ${statusBadgeClass(t.status)}">${escapeHtml(t.status)}</span>
+                  ${actionBtn}
+                </div>
+              </div>
+              <div class="utc-times">
+                <span>received_at: ${escapeHtml(t.receivedAt || "--")}</span>
+                ${t.startedAt ? `<span>started_at:  ${escapeHtml(t.startedAt)}</span>` : ""}
+                ${t.completedAt ? `<span>completed_at: ${escapeHtml(t.completedAt)}</span>` : ""}
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        const showHandoffBtn = meta.role !== "LINE_COOK" && !isReady;
+        return `
+          <article class="order-card ${isReady ? "order-ready" : ""}">
+            <div class="order-header">
+              <div>
+                <div class="pickup-code">${escapeHtml(order.pickupCode)}</div>
+                <div class="order-meta">
+                  ${escapeHtml(order.brandId)} • ${escapeHtml(order.channelCode)} • Ref: <span class="mono">${escapeHtml(order.externalOrderRef)}</span>
+                </div>
+                <div class="order-meta mono" style="font-size: 10.5px;">
+                  received_at: ${escapeHtml(order.receivedAt)}
+                  ${order.readyAt ? `<br/>ready_at: ${escapeHtml(order.readyAt)}` : ""}
+                </div>
+              </div>
+              <div class="order-badges">
+                ${order.priority === "RUSH" ? `<span class="badge badge-rush">RUSH</span>` : ""}
+                <span class="badge ${statusBadgeClass(order.status)}">${escapeHtml(order.status)}</span>
+              </div>
+            </div>
+
+            <div class="items-box">${itemsHtml}</div>
+
+            <div class="tasks-list">${tasksHtml}</div>
+
+            ${showHandoffBtn ? `
+              <div class="order-footer">
+                <button class="btn btn-success handoff-btn" type="button" onclick="triggerHandoff('${order.orderId}')">
+                  Verify Handoff &amp; Mark READY (BR-04)
+                </button>
+              </div>
+            ` : ""}
+          </article>
+        `;
+      }).join("");
+
+      container.innerHTML = `<div class="orders-grid">${cardsHtml}</div>`;
+    }
+
+    function renderSecondaryTables(state, meta) {
+      // Daily Brand Sales
+      const salesSection = document.getElementById("salesSection");
+      const sales = state.dailyBrandSales || [];
+      if (meta.role === "LINE_COOK" || !sales.length) {
+        salesSection.style.display = "none";
+      } else {
+        salesSection.style.display = "block";
+        document.getElementById("salesTableBody").innerHTML = sales.map(s => `
+          <tr>
+            <td><strong>${escapeHtml(s.brand_name)}</strong> <span class="mono" style="color: var(--text-muted);">(${escapeHtml(s.brand_id)})</span></td>
+            <td class="mono">${s.total_orders}</td>
+            <td class="mono">${s.ready_orders}</td>
+            <td class="mono">₱${Number(s.gross_sales_php || 0).toFixed(2)}</td>
+          </tr>
+        `).join("");
+      }
+
+      // Outbound Sync Queue
+      const outboundSection = document.getElementById("outboundSection");
+      const outbound = state.outboundQueue || [];
+      if (meta.role !== "DISPATCHER" || !outbound.length) {
+        outboundSection.style.display = "none";
+      } else {
+        outboundSection.style.display = "block";
+        document.getElementById("outboundTableBody").innerHTML = outbound.map(o => `
+          <tr>
+            <td class="mono">${escapeHtml(o.externalOrderRef)}</td>
+            <td>${escapeHtml(o.channelCode)}</td>
+            <td><span class="badge ${statusBadgeClass(o.status)}">${escapeHtml(o.status)}</span></td>
+            <td class="mono">${o.attempts} / ${o.maxAttempts}</td>
+            <td style="font-size: 11px;">${escapeHtml(o.lastError || (o.deliveredAt ? "Delivered " + o.deliveredAt : "Queued"))}</td>
+          </tr>
+        `).join("");
+      }
+
+      // Menu Catalog
+      const menu = state.menuItems || [];
+      document.getElementById("catalogTableBody").innerHTML = menu.map(m => `
+        <tr>
+          <td class="mono">${escapeHtml(m.sku)}</td>
+          <td>${escapeHtml(m.itemName)}${m.price != null ? ` <span class="mono" style="color: var(--text-secondary);">₱${Number(m.price).toFixed(2)}</span>` : ""}</td>
+          <td class="mono">${escapeHtml(m.brandId)}</td>
+          <td><span class="badge badge-muted">${escapeHtml(m.stationName)}</span></td>
+          <td style="font-size: 11px;">
+            Mods: ${escapeHtml((m.modifiers || []).join(", ") || "None")} |
+            Allergens: ${escapeHtml((m.allergens || []).join(", ") || "None")}
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    async function transitionTask(taskId, status) {
+      lastErrorBanner = null;
+      const res = await apiFetch(`/api/v1/tasks/${taskId}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status })
+      });
+      if (!res.ok) {
+        lastErrorBanner = {
+          title: `HTTP ${res.status} Task Transition Error`,
+          message: res.data.message || res.data.error,
+          detail: JSON.stringify(res.data, null, 2)
+        };
+      }
+      await refreshState(true);
+    }
+
+    async function triggerHandoff(orderId) {
+      lastErrorBanner = null;
+      const res = await apiFetch(`/api/v1/orders/${orderId}/handoff`, {
+        method: "POST",
+        body: JSON.stringify({})
+      });
+      if (!res.ok) {
+        lastErrorBanner = {
+          title: `HTTP ${res.status} Conflict — Digital Handoff Gate Blocked (BR-04)`,
+          message: res.data.message || "Incomplete station tasks remain.",
+          detail: JSON.stringify(res.data, null, 2)
+        };
+      }
+      await refreshState(true);
+    }
+
+    async function injectSampleOrder(kind) {
+      lastErrorBanner = null;
+      const randRef = Math.floor(1000 + Math.random() * 9000);
+      if (kind === "A") {
+        await apiFetch("/api/v1/webhooks/orders/PlatformA", {
+          method: "POST",
+          body: JSON.stringify({
+            orderId: `PA-LIVE-${randRef}`,
+            merchantStoreId: "STORE_A_PA",
+            shortCode: `KC-${randRef}`,
+            priority: "NORMAL",
+            customer: { fullName: "Sample Customer", phoneNumber: "+639170001111", deliveryAddress: "Hidden Street" },
+            cartItems: [
+              { skuCode: "SKU-A-GRILL", qty: 1, modifiers: ["EXTRA_CHEESE"], allergenFlags: ["DAIRY", "GLUTEN"] },
+              { skuCode: "SKU-A-FRYER", qty: 1, modifiers: ["EXTRA_SALT"], allergenFlags: ["SOY"] },
+              { skuCode: "SKU-A-ASSEMBLY", qty: 1, modifiers: ["SAUCE_ON_SIDE"], allergenFlags: ["EGG"] }
+            ]
+          })
+        });
+      } else if (kind === "B") {
+        await apiFetch("/api/v1/webhooks/orders/PlatformB", {
+          method: "POST",
+          body: JSON.stringify({
+            external_ref: `PB-LIVE-${randRef}`,
+            vendor_code: "STORE_B_PB",
+            pickup_pin: `KC-${randRef}`,
+            rush: true,
+            recipient_name: "Secret Name",
+            recipient_phone: "+639180002222",
+            dropoff_address: "Secret Condo",
+            line_items: [
+              { product_sku: "SKU-B-GRILL", count: 1, options: ["EXTRA_SPICY"], allergens: ["GARLIC"] },
+              { product_sku: "SKU-B-PACK", count: 1, options: ["ECO_BAG"], allergens: ["PEANUTS"] }
+            ]
+          })
+        });
+      } else {
+        await apiFetch("/api/v1/webhooks/orders/PlatformA", {
+          method: "POST",
+          body: JSON.stringify({
+            orderId: `PA-BAD-${randRef}`,
+            merchantStoreId: "STORE_A_PA",
+            shortCode: `KC-${randRef}`,
+            cartItems: [{ skuCode: "SKU-NONEXISTENT", qty: 1, modifiers: [], allergenFlags: [] }]
+          })
+        });
+      }
+      await refreshState(true);
+    }
+
+    function startPolling() {
+      stopPolling();
+      pollTimer = setInterval(() => {
+        if (kdsOnlineLocal) refreshState(false);
+      }, 3000);
+    }
+
+    function stopPolling() {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    // Event Listeners
+    document.getElementById("roleSelect").addEventListener("change", () => {
+      lastErrorBanner = null;
+      refreshState(true);
+    });
+
+    document.getElementById("runAllBtn").addEventListener("click", () => runTestCase("ALL"));
+
+    document.getElementById("resetDbBtn").addEventListener("click", async () => {
+      lastErrorBanner = null;
+      await apiFetch("/api/v1/poc/reset", { method: "POST", body: "{}" });
+      document.getElementById("runnerStatusBadge").className = "badge badge-muted";
+      document.getElementById("runnerStatusBadge").textContent = "RESET";
+      document.getElementById("testBadgesContainer").innerHTML = "";
+      document.getElementById("summaryScore").textContent = "Database reset to clean seed state";
+      document.getElementById("summaryTiming").textContent = "";
+      await refreshState(true);
+    });
+
+    document.getElementById("refreshBtn").addEventListener("click", () => refreshState(true));
+
+    document.getElementById("outageToggleBtn").addEventListener("click", async () => {
+      const nextOutage = !(currentState && currentState.meta && currentState.meta.partnerOutage);
+      await apiFetch("/api/v1/poc/outage", {
+        method: "POST",
+        body: JSON.stringify({ enabled: nextOutage })
+      });
+      await refreshState(true);
+    });
+
+    document.getElementById("kdsToggleBtn").addEventListener("click", async () => {
+      const nextOnline = !kdsOnlineLocal;
+      kdsOnlineLocal = nextOnline;
+      await apiFetch("/api/v1/poc/kds-status", {
+        method: "POST",
+        body: JSON.stringify({ online: nextOnline })
+      });
+      if (nextOnline) {
+        await refreshState(true);
+        startPolling();
+      } else {
+        stopPolling();
+        if (currentState) {
+          currentState.meta.kdsOnline = false;
+          syncTogglesFromState(currentState.meta);
+          renderAlerts(currentState);
+        }
+      }
+    });
+
+    document.getElementById("injectSampleABtn").addEventListener("click", () => injectSampleOrder("A"));
+    document.getElementById("injectSampleBBtn").addEventListener("click", () => injectSampleOrder("B"));
+    document.getElementById("injectUnmappedBtn").addEventListener("click", () => injectSampleOrder("BAD"));
+    document.getElementById("processRetryBtn").addEventListener("click", async () => {
+      await apiFetch("/api/v1/outbound/process", { method: "POST", body: JSON.stringify({ exhaust: false }) });
+      await refreshState(true);
+    });
+
+    // Boot
+    renderTestButtons();
+    refreshState(true);
+    startPolling();
+  </script>
+</body>
+</html>

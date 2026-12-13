@@ -1,0 +1,573 @@
+openapi: 3.1.0
+info:
+  title: KitchenConnect Platform API
+  version: 1.0.0
+  description: |
+    Synchronous REST contracts for the KitchenConnect Unified Cloud Kitchen Management Platform
+    (Section 6.3 & Section 15.2.1). Enforces edge RA 10173 PII stripping (BR-14), two-layer
+    deduplication (BR-02), Digital Handoff Gate HTTP 409 enforcement (BR-04), and role/brand/station
+    Row-Level Scoping (BR-13).
+servers:
+  - url: http://localhost:8000
+    description: Local Executable POC Harness
+tags:
+  - name: Webhooks
+    description: External delivery platform intake adapters (PlatformA, PlatformB, PlatformC)
+  - name: Orders
+    description: Order queue & Digital Handoff Verification Gate (BR-04)
+  - name: Stations
+    description: Kitchen Display System (KDS) station tasks & UTC stage timers
+  - name: Menu
+    description: Brand-owned menu & stock management (<5-min channel sync)
+  - name: Wastage
+    description: Digital station wastage logging (BR-07)
+  - name: Analytics
+    description: Role-isolated brand sales reporting (daily_brand_sales)
+  - name: POC
+    description: Automated verification runner and resilience simulation controls
+
+paths:
+  /api/v1/webhooks/orders/{channelCode}:
+    post:
+      tags: [Webhooks]
+      summary: Ingest delivery platform order webhook
+      description: |
+        Translates PlatformA, PlatformB, or PlatformC payloads into CanonicalOrder, strips customer
+        PII at the edge (BR-14), deduplicates on (channel_id, external_order_ref) (BR-02),
+        quarantines unknown store IDs or SKUs (HTTP 202, BR-03), and routes valid orders to station tasks (HTTP 201).
+      parameters:
+        - name: channelCode
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [PlatformA, PlatformB, PlatformC]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "201":
+          description: Order normalized, persisted, and routed to station tasks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderIngestCreated"
+        "200":
+          description: Duplicate webhook replay ignored (BR-02)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DuplicateIgnored"
+        "202":
+          description: Unknown store ID or SKU quarantined into exception_queue (BR-03)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExceptionQuarantined"
+        "400":
+          description: Invalid channel or malformed payload
+
+  /api/v1/orders:
+    get:
+      tags: [Orders]
+      summary: List active orders scoped by caller role
+      parameters:
+        - $ref: "#/components/parameters/XRole"
+        - $ref: "#/components/parameters/XBrandId"
+        - $ref: "#/components/parameters/XStationName"
+      responses:
+        "200":
+          description: Role-scoped order list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orders:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CustomerOrder"
+
+  /api/v1/orders/{orderId}/handoff:
+    post:
+      tags: [Orders]
+      summary: Digital Handoff Verification Gate (BR-04)
+      description: |
+        Rejects with HTTP 409 Conflict if any station task is not DONE. When all tasks are DONE,
+        transitions order to READY, logs immutable order_status_event, and enqueues outbound sync.
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/XRole"
+      responses:
+        "200":
+          description: Order verified READY and outbound sync queued/delivered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HandoffSuccess"
+        "409":
+          description: Blocked by Digital Handoff Gate because incomplete tasks remain (BR-04)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HandoffConflictError"
+        "404":
+          description: Order not found
+
+  /api/v1/stations/{stationId}/tasks:
+    get:
+      tags: [Stations]
+      summary: Hydrate active tasks for a kitchen station (KDS reconnect hydration)
+      parameters:
+        - name: stationId
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [GRILL, FRYER, ASSEMBLY, PACKAGING]
+      responses:
+        "200":
+          description: Station-scoped tasks and order tickets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  station:
+                    type: string
+                  tasks:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/StationTask"
+
+  /api/v1/tasks/{taskId}/status:
+    patch:
+      tags: [Stations]
+      summary: Advance station task status (PENDING -> IN_PROGRESS -> DONE)
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/XRole"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [IN_PROGRESS, DONE]
+      responses:
+        "200":
+          description: Task status transitioned with UTC timestamp logged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StationTask"
+        "409":
+          description: Invalid state transition
+        "404":
+          description: Task not found
+
+  /api/v1/wastage:
+    post:
+      tags: [Wastage]
+      summary: Log digital ingredient wastage at a kitchen station (BR-07)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WastageRequest"
+      responses:
+        "201":
+          description: Wastage entry persisted with UTC timestamp
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WastageEntry"
+
+  /api/v1/brands/{brandId}/menu-items/{itemId}:
+    patch:
+      tags: [Menu]
+      summary: Update menu item price or availability (BR-09, BR-10, BR-11)
+      parameters:
+        - name: brandId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/XRole"
+        - $ref: "#/components/parameters/XBrandId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                price:
+                  type: number
+                isAvailable:
+                  type: boolean
+      responses:
+        "200":
+          description: Menu item updated and channel sync triggered
+        "403":
+          description: Cross-brand or unauthorized edit blocked (BR-09)
+        "404":
+          description: Menu item not found
+
+  /api/v1/analytics/brands/{brandId}/summary:
+    get:
+      tags: [Analytics]
+      summary: Query live daily_brand_sales summary (BR-13)
+      parameters:
+        - name: brandId
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/XRole"
+        - $ref: "#/components/parameters/XBrandId"
+      responses:
+        "200":
+          description: Brand-isolated daily sales metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  brandId:
+                    type: string
+                  summary:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BrandSalesSummary"
+        "403":
+          description: Cross-brand analytics access denied (BR-13)
+
+  /api/v1/state:
+    get:
+      tags: [POC]
+      summary: Retrieve full role/brand/station-scoped operational state
+      parameters:
+        - $ref: "#/components/parameters/XRole"
+        - $ref: "#/components/parameters/XBrandId"
+        - $ref: "#/components/parameters/XStationName"
+      responses:
+        "200":
+          description: Scoped operational console state
+
+  /api/v1/poc/run-test:
+    post:
+      tags: [POC]
+      summary: Run deterministic POC verification tests (TC-01 through TC-11 or ALL)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [testId]
+              properties:
+                testId:
+                  type: string
+                  enum: [TC-01, TC-02, TC-03, TC-04, TC-06A, TC-06B, TC-07, TC-08, TC-09, TC-10, TC-11, ALL]
+      responses:
+        "200":
+          description: Test execution report with pass/fail status and latency telemetry
+
+  /api/v1/poc/reset:
+    post:
+      tags: [POC]
+      summary: Reset transactional tables while preserving master catalog seed data
+      responses:
+        "200":
+          description: Transactional tables reset
+
+  /api/v1/poc/outage:
+    post:
+      tags: [POC]
+      summary: Toggle simulated partner API HTTP 503 outage (drains queue on recovery)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        "200":
+          description: Partner outage state updated
+
+components:
+  parameters:
+    XRole:
+      name: X-Role
+      in: header
+      required: false
+      schema:
+        type: string
+        enum: [DISPATCHER, BRAND_MANAGER, LINE_COOK]
+        default: DISPATCHER
+    XBrandId:
+      name: X-Brand-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        enum: [brand-a, brand-b]
+    XStationName:
+      name: X-Station-Name
+      in: header
+      required: false
+      schema:
+        type: string
+        enum: [GRILL, FRYER, ASSEMBLY, PACKAGING]
+
+  schemas:
+    CanonicalOrderItem:
+      type: object
+      required: [sku, quantity, modifiers, allergens]
+      properties:
+        sku:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        modifiers:
+          type: array
+          items:
+            type: string
+        allergens:
+          type: array
+          items:
+            type: string
+
+    CanonicalOrder:
+      type: object
+      required: [schemaVersion, channelCode, externalOrderRef, externalStoreId, pickupCode, priority, receivedAt, items]
+      properties:
+        schemaVersion:
+          type: string
+          example: "1.0.0"
+        channelCode:
+          type: string
+          enum: [PlatformA, PlatformB, PlatformC]
+        externalOrderRef:
+          type: string
+        externalStoreId:
+          type: string
+        pickupCode:
+          type: string
+        priority:
+          type: string
+          enum: [NORMAL, RUSH]
+        receivedAt:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CanonicalOrderItem"
+
+    StationTask:
+      type: object
+      properties:
+        taskId:
+          type: string
+        orderId:
+          type: string
+        stationName:
+          type: string
+          enum: [GRILL, FRYER, ASSEMBLY, PACKAGING]
+        status:
+          type: string
+          enum: [PENDING, IN_PROGRESS, DONE]
+        priority:
+          type: string
+          enum: [NORMAL, RUSH]
+        receivedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: [string, "null"]
+          format: date-time
+        completedAt:
+          type: [string, "null"]
+          format: date-time
+
+    CustomerOrder:
+      type: object
+      properties:
+        orderId:
+          type: string
+        brandId:
+          type: string
+        channelCode:
+          type: string
+        externalOrderRef:
+          type: string
+        pickupCode:
+          type: string
+        status:
+          type: string
+          enum: [RECEIVED, ROUTED, IN_PREPARATION, PACKED, READY, PICKED_UP, CANCELLED, REFUNDED]
+        priority:
+          type: string
+        receivedAt:
+          type: string
+          format: date-time
+        readyAt:
+          type: [string, "null"]
+          format: date-time
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/StationTask"
+
+    OrderIngestCreated:
+      type: object
+      properties:
+        status:
+          type: string
+          example: ROUTED
+        orderId:
+          type: string
+        pickupCode:
+          type: string
+        piiStripped:
+          type: boolean
+        canonicalOrder:
+          $ref: "#/components/schemas/CanonicalOrder"
+
+    DuplicateIgnored:
+      type: object
+      properties:
+        status:
+          type: string
+          example: duplicate_ignored
+        dedupLayer:
+          type: string
+        channelCode:
+          type: string
+        externalOrderRef:
+          type: string
+
+    ExceptionQuarantined:
+      type: object
+      properties:
+        status:
+          type: string
+          example: quarantined
+        exceptionId:
+          type: string
+        reasonCode:
+          type: string
+          enum: [UNKNOWN_STORE_ID, UNKNOWN_SKU, EMPTY_ORDER_ITEMS]
+
+    HandoffSuccess:
+      type: object
+      properties:
+        orderId:
+          type: string
+        pickupCode:
+          type: string
+        status:
+          type: string
+          example: READY
+        readyAt:
+          type: string
+          format: date-time
+
+    HandoffConflictError:
+      type: object
+      properties:
+        error:
+          type: string
+          example: DIGITAL_HANDOFF_GATE_BLOCKED
+        code:
+          type: integer
+          example: 409
+        rule:
+          type: string
+          example: BR-04
+        message:
+          type: string
+        incompleteTasks:
+          type: array
+          items:
+            type: object
+
+    WastageRequest:
+      type: object
+      required: [stationName, ingredient, quantity]
+      properties:
+        stationName:
+          type: string
+          enum: [GRILL, FRYER, ASSEMBLY, PACKAGING]
+        brandId:
+          type: [string, "null"]
+        ingredient:
+          type: string
+        quantity:
+          type: number
+        unit:
+          type: string
+        reason:
+          type: string
+
+    WastageEntry:
+      type: object
+      properties:
+        wastageId:
+          type: string
+        stationName:
+          type: string
+        ingredient:
+          type: string
+        quantity:
+          type: number
+        loggedAt:
+          type: string
+          format: date-time
+
+    BrandSalesSummary:
+      type: object
+      properties:
+        brand_id:
+          type: string
+        brand_name:
+          type: string
+        sales_date:
+          type: string
+        total_orders:
+          type: integer
+        gross_sales_php:
+          type: number
+        ready_orders:
+          type: integer
+        cancelled_refunded_count:
+          type: integer
